@@ -7,8 +7,6 @@ from typing import List
 import requests
 from confluent_kafka import Producer
 from dotenv import load_dotenv
-
-# Load env variables before importing local modules that might rely on them
 load_dotenv()
 
 from models import VehicleEvent
