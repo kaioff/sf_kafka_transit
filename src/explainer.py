@@ -1,0 +1,109 @@
+"""
+AI explanation step.
+
+For each alert, ask Claude to write a short, plain-English explanation
+using ONLY the fields already present in the alert dict. Then verify the
+explanation doesn't introduce facts (numbers, place names) absent from
+the input. If generation or verification fails, fall back to a fixed
+template so every alert still gets an explanation.
+"""
+import json
+import os
+import re
+from dotenv import load_dotenv
+load_dotenv()
+
+import anthropic
+
+client = anthropic.Anthropic(api_key=os.environ.get("ANTHROPIC_API_KEY"))
+
+MODEL = "claude-sonnet-4-6"
+
+FALLBACK_TEMPLATE = "{line_name} (vehicle {vehicle_ref}) is running {delay_minutes} minutes late at {current_stop_name}."
+
+
+def _build_prompt(alert: dict) -> str:
+    next_stop_line = ""
+    if alert.get("next_stop_name") and alert.get("next_stop_minutes") is not None:
+        next_stop_line = f"Next stop: {alert['next_stop_name']}, arriving in {alert['next_stop_minutes']} minutes. Use this exact number, do not round.\n"
+
+    return f"""Write ONE sentence for a rider about this transit delay, following this EXACT format:
+
+"{{Route}} is running {{X}} min late at {{current stop}}. {{Recommendation if next stop is given, otherwise omit this second sentence entirely}}"
+
+Use ONLY the facts given below — do not invent alternate routes, causes, or any detail not listed.
+If a next stop is given, phrase the recommendation as: "If you're near {{next stop}}, expect this vehicle in about {{X}} min" — do NOT say "head to" or imply the rider should travel there, since we don't know where the rider currently is.
+If no next stop is given, output only the first sentence — nothing else.
+
+Route: {alert['line_name']}
+Vehicle: {alert['vehicle_ref']}
+Current stop: {alert['current_stop_name']}
+Delay: {alert['delay_minutes']} minutes
+{next_stop_line}
+Respond with only the sentence(s), no preamble, no quotation marks."""
+
+
+def _generate_explanation(alert: dict) -> str:
+    resp = client.messages.create(
+        model=MODEL,
+        max_tokens=100,
+        messages=[{"role": "user", "content": _build_prompt(alert)}],
+    )
+    return resp.content[0].text.strip()
+
+
+def _extract_numbers(text: str) -> set[str]:
+    return set(re.findall(r"\d+\.?\d*", text))
+
+
+def _verify_no_unsupported_claims(explanation: str, alert: dict) -> bool:
+    allowed_numbers = (
+        _extract_numbers(alert["vehicle_ref"])
+        | _extract_numbers(str(alert["delay_minutes"]))
+        | (_extract_numbers(str(alert["next_stop_minutes"])) if alert.get("next_stop_minutes") is not None else set())
+        | _extract_numbers(alert["current_stop_name"])
+        | (_extract_numbers(alert["next_stop_name"]) if alert.get("next_stop_name") else set())
+    )
+    explanation_numbers = _extract_numbers(explanation)
+    if not explanation_numbers.issubset(allowed_numbers):
+        return False
+
+    mentions_known_place = (
+        alert["line_name"].lower() in explanation.lower()
+        or alert["current_stop_name"].lower() in explanation.lower()
+        or (alert.get("next_stop_name") and alert["next_stop_name"].lower() in explanation.lower())
+    )
+    return mentions_known_place
+
+
+def explain_alert(alert: dict) -> dict:
+    """Returns the alert dict with an added 'explanation' and 'explanation_source' field."""
+    try:
+        explanation = _generate_explanation(alert)
+        if _verify_no_unsupported_claims(explanation, alert):
+            alert["explanation"] = explanation
+            alert["explanation_source"] = "ai"
+        else:
+            alert["explanation"] = FALLBACK_TEMPLATE.format(**alert)
+            alert["explanation_source"] = "fallback_verification_failed"
+    except Exception as e:
+        alert["explanation"] = FALLBACK_TEMPLATE.format(**alert)
+        alert["explanation_source"] = f"fallback_error"
+        print(f"AI explanation failed for vehicle {alert.get('vehicle_ref')}: {e}")
+
+    return alert
+
+
+if __name__ == "__main__":
+    # Quick manual test against a sample alert
+    sample_alert = {
+        "line_ref": "52",
+        "line_name": "EXCELSIOR",
+        "vehicle_ref": "8835",
+        "current_stop_name": "Laguna Honda Blvd/Forest Hill Sta",
+        "delay_seconds": 331,
+        "delay_minutes": 5.5,
+        "recorded_at": "2026-08-09T15:29:06+00:00",
+    }
+    result = explain_alert(sample_alert)
+    print(json.dumps(result, indent=2))
