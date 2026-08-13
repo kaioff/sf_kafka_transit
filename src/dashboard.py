@@ -101,7 +101,6 @@ def render_dashboard():
     st.divider()
 
     # --- Table ---
-    st.subheader("Current Alerts")
     display_cols = [c for c in [
         "line_name", "vehicle_ref", "current_stop_name", "delay_minutes", "recorded_at", "explanation"
     ] if c in df.columns]
