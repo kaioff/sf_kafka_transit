@@ -34,7 +34,7 @@ def load_alerts(path: str = ALERTS_PATH) -> pd.DataFrame:
     if df.empty:
         return df
 
-    df["recorded_at"] = pd.to_datetime(df["recorded_at"]).dt.tz_convert("America/Los_Angeles")
+    df["recorded_at"] = pd.to_datetime(df["recorded_at"])
     df["alerted_at"] = pd.to_datetime(df["alerted_at"])
 
     # Keep only the latest alert per vehicle, by when our pipeline saw it
@@ -69,7 +69,7 @@ def render_dashboard():
 
     st.divider()
 
-    # --- Map (only if lat/lon columns are present) ---
+    # --- Map ---
     if {"latitude", "longitude"}.issubset(df.columns):
         map_df = df.dropna(subset=["latitude", "longitude"])
         if not map_df.empty:
@@ -91,29 +91,33 @@ def render_dashboard():
             st.pydeck_chart(pdk.Deck(
                 layers=[layer],
                 initial_view_state=view_state,
-                tooltip={"text": "{line_name}\n{delay_minutes} min late\n{current_stop_name}"},
+                tooltip={"text": "{line_name}\n{delay_minutes} min late\n{current_stop_name}\n{explanation}"},
             ))
         else:
-            st.info("No coordinate data in current alerts — map will appear once lat/lon are included.")
+            st.info("No coordinate data in current alerts.")
     else:
-        st.info("No coordinate data in alerts.jsonl yet — map will appear once lat/lon are included.")
+        st.info("No coordinate data in alerts.jsonl yet.")
 
     st.divider()
 
     # --- Table ---
     display_cols = [c for c in [
-        "line_name", "vehicle_ref", "current_stop_name", "delay_minutes", "recorded_at", "explanation"
+        "line_name", "vehicle_ref", "current_stop_name", "delay_minutes", "alerted_at", "explanation"
     ] if c in df.columns]
 
     table_df = df[display_cols].sort_values("delay_minutes", ascending=False).copy()
-    table_df["recorded_at"] = table_df["recorded_at"].dt.strftime("%-I:%M:%S %p")
+    table_df["alerted_at"] = (
+        table_df["alerted_at"]
+        .dt.tz_convert("America/Los_Angeles")
+        .dt.strftime("%-I:%M:%S %p")
+    )
 
     table_df = table_df.rename(columns={
         "line_name": "Route",
         "vehicle_ref": "Vehicle #",
         "current_stop_name": "Current Stop",
         "delay_minutes": "Delay (min)",
-        "recorded_at": "Last Updated",
+        "alerted_at": "Last Updated",
         "explanation": "Explanation",
     })
 
